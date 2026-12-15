@@ -173,6 +173,31 @@
     @media (max-width: 1100px) { .dsh-cuerpo { flex-direction: column; align-items: stretch; } .dsh-lateral { width: 100%; position: static; } }
     @media (max-width: 760px) { .dsh-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .dsh-kpi { padding: 16px; } .dsh-kpi .valor { font-size: 1.8em; } .dsh-cabecera h1 { font-size: 1.3em; } .dsh-grafico-cuerpo { flex-direction: column; } .dsh-lienzo { flex: none; height: var(--alto-movil, 340px); }
                                 .dsh-clasif { width: auto; border-left: none; padding-left: 0; border-top: 1px solid var(--line); padding-top: 12px; } }
+
+    /* Selectores propios de fecha (calendario) y hora (columnas de horas y minutos) */
+    .selector { position: relative; }
+    .selector-panel { position: absolute; top: calc(100% + 4px); left: 0; z-index: 50; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; box-shadow: 0 8px 24px rgba(16,35,63,0.15); display: none; user-select: none; }
+    .selector-panel.abierto { display: block; }
+    .cal { width: 300px; padding: 10px 12px 12px; }
+    .cal-cab { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 10px; font-weight: 700; color: #10233f; }
+    .cal-cab button { background: none; color: #10233f; font-size: 1.15em; padding: 2px 8px; }
+    .cal-cab button:hover { background: #eef4fd; }
+    .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+    .cal-grid .dsem { font-weight: 700; color: #2d3748; padding: 6px 0; font-size: 0.9em; }
+    .cal-grid .dia { padding: 7px 0; border-radius: 6px; cursor: pointer; color: #2d3748; font-size: 0.95em; }
+    .cal-grid .dia:hover { background: #eef4fd; }
+    .cal-grid .dia.fuera { color: #a0aec0; }
+    .cal-grid .dia.hoy { box-shadow: inset 0 0 0 1px #3182ce; }
+    .cal-grid .dia.sel { background: #3182ce; color: #fff; }
+    .hora-panel { padding: 4px; }
+    .hora-panel.abierto { display: flex; }
+    .hora-col { display: flex; flex-direction: column; align-items: center; width: 58px; }
+    .hora-col .flecha { background: none; color: #718096; font-size: 0.7em; padding: 2px 0; width: 100%; }
+    .hora-col .flecha:hover { color: #2d3748; background: #f7fafc; }
+    .hora-lista { height: 150px; overflow-y: auto; width: 100%; scrollbar-width: thin; }
+    .hora-lista div { padding: 5px 0; text-align: center; cursor: pointer; border-radius: 4px; color: #2d3748; }
+    .hora-lista div:hover { background: #eef4fd; }
+    .hora-lista div.sel { background: #e2e8f0; font-weight: 700; }
   </style>
   <style>
     .buscador-personal { background: #eef4fd; border: 1px solid #bfd6fb; border-radius: 8px; padding: 12px 14px; }
@@ -265,20 +290,25 @@
         </div>
         <div class="col form-group">
           <label>Fecha</label>
-          <input type="date" id="fecha" list="lista-fechas">
-          <datalist id="lista-fechas"></datalist>
+          <div class="selector" data-tipo="fecha">
+            <input type="text" id="fecha-texto" placeholder="dd/mm/aaaa" autocomplete="off" inputmode="numeric" maxlength="10">
+            <input type="hidden" id="fecha">
+          </div>
         </div>
       </div>
 
       <div class="row">
         <div class="col form-group">
           <label>Hora de Inicio</label>
-          <input type="time" id="horaInicio" list="lista-horas">
-          <datalist id="lista-horas"></datalist>
+          <div class="selector" data-tipo="hora">
+            <input type="text" id="horaInicio" placeholder="HH:mm" autocomplete="off" inputmode="numeric" maxlength="5">
+          </div>
         </div>
         <div class="col form-group">
           <label>Hora de Término</label>
-          <input type="time" id="horaFin" list="lista-horas">
+          <div class="selector" data-tipo="hora">
+            <input type="text" id="horaFin" placeholder="HH:mm" autocomplete="off" inputmode="numeric" maxlength="5">
+          </div>
           <datalist id="lista-agenda"></datalist><datalist id="lista-acuerdos"></datalist><datalist id="lista-compromisos"></datalist><datalist id="lista-responsables"></datalist>
         </div>
       </div>
@@ -798,7 +828,7 @@
 
     if (t.modalidad) document.getElementById('modalidad').value = t.modalidad;
     document.getElementById('lugar').value = t.lugar || '';
-    document.getElementById('fecha').value = t.fecha || '';
+    asignarFecha(t.fecha || '');
     document.getElementById('horaInicio').value = t.horaInicio || '';
     document.getElementById('horaFin').value = t.horaFin || '';
 
@@ -1299,6 +1329,146 @@
 
   window.addEventListener('resize', function() { ajustarVistaPrevia(); });
 
+
+  // ================= SELECTORES DE FECHA Y HORA =================
+  // #fecha (oculto) guarda AAAA-MM-DD, el formato que usan el acta y la hoja;
+  // #fecha-texto muestra DD/MM/AAAA. Las horas se guardan tal cual en HH:mm.
+  var MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+
+  function fechaVisible(iso) {
+    var m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})/);
+    return m ? m[3] + '/' + m[2] + '/' + m[1] : '';
+  }
+
+  function asignarFecha(iso) {
+    document.getElementById('fecha').value = iso || '';
+    document.getElementById('fecha-texto').value = iso ? fechaVisible(iso) : '';
+  }
+
+  function avisarCambio(input) { input.dispatchEvent(new Event('change', { bubbles: true })); }
+
+  function cerrarSelectores(excepto) {
+    document.querySelectorAll('.selector-panel.abierto').forEach(function(p) { if (p !== excepto) p.classList.remove('abierto'); });
+  }
+
+  function crearCalendario(contenedor) {
+    var texto = contenedor.querySelector('#fecha-texto');
+    var oculto = contenedor.querySelector('#fecha');
+    var panel = document.createElement('div');
+    panel.className = 'selector-panel cal';
+    contenedor.appendChild(panel);
+    var visto = new Date();
+
+    function iso(d) { return d.getFullYear() + '-' + dosDigitos(d.getMonth() + 1) + '-' + dosDigitos(d.getDate()); }
+
+    function pintar() {
+      var hoy = iso(new Date());
+      var primero = new Date(visto.getFullYear(), visto.getMonth(), 1);
+      var inicio = new Date(primero);
+      inicio.setDate(1 - ((primero.getDay() + 6) % 7)); // semanas de lunes a domingo
+      var html = '<div class="cal-cab"><button type="button" data-mes="-1">&laquo;</button>' +
+        '<span>' + MESES[visto.getMonth()] + ' ' + visto.getFullYear() + '</span>' +
+        '<button type="button" data-mes="1">&raquo;</button></div><div class="cal-grid">' +
+        ['Lu','Ma','Mi','Ju','Vi','Sa','Do'].map(function(d) { return '<div class="dsem">' + d + '</div>'; }).join('');
+      for (var i = 0; i < 42; i++) {
+        var d = new Date(inicio); d.setDate(inicio.getDate() + i);
+        var clase = 'dia' + (d.getMonth() !== visto.getMonth() ? ' fuera' : '') +
+          (iso(d) === hoy ? ' hoy' : '') + (iso(d) === oculto.value ? ' sel' : '');
+        html += '<div class="' + clase + '" data-fecha="' + iso(d) + '">' + d.getDate() + '</div>';
+      }
+      panel.innerHTML = html + '</div>';
+    }
+
+    function abrir() {
+      var m = oculto.value.match(/^(\d{4})-(\d{2})/);
+      visto = m ? new Date(+m[1], +m[2] - 1, 1) : new Date();
+      pintar();
+      cerrarSelectores(panel);
+      panel.classList.add('abierto');
+    }
+
+    texto.addEventListener('focus', abrir);
+    texto.addEventListener('click', abrir);
+    // Botones de mes: mousedown para que el input no pierda el foco
+    panel.addEventListener('mousedown', function(e) {
+      e.preventDefault();
+      e.stopPropagation(); // repintar quita el botón pulsado del DOM: el aviso a document lo tomaría como clic afuera
+      var mes = e.target.closest('[data-mes]');
+      if (mes) { visto.setMonth(visto.getMonth() + Number(mes.dataset.mes)); pintar(); return; }
+      var dia = e.target.closest('[data-fecha]');
+      if (dia) { asignarFecha(dia.dataset.fecha); avisarCambio(oculto); panel.classList.remove('abierto'); }
+    });
+    // Escritura manual: se acepta DD/MM/AAAA completo
+    texto.addEventListener('input', function() {
+      var m = texto.value.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      if (m) {
+        var d = new Date(+m[3], +m[2] - 1, +m[1]);
+        if (d.getDate() === +m[1] && d.getMonth() === +m[2] - 1) {
+          oculto.value = iso(d); visto = new Date(d.getFullYear(), d.getMonth(), 1); pintar(); avisarCambio(oculto);
+        }
+      } else if (!texto.value) { oculto.value = ''; avisarCambio(oculto); }
+    });
+    texto.addEventListener('blur', function() { texto.value = oculto.value ? fechaVisible(oculto.value) : ''; });
+  }
+
+  function crearSelectorHora(contenedor) {
+    var input = contenedor.querySelector('input');
+    var panel = document.createElement('div');
+    panel.className = 'selector-panel hora-panel';
+    function columna(tipo, total) {
+      var items = '';
+      for (var i = 0; i < total; i++) items += '<div data-' + tipo + '="' + dosDigitos(i) + '">' + dosDigitos(i) + '</div>';
+      return '<div class="hora-col"><button type="button" class="flecha" data-mover="' + tipo + '" data-paso="-1">&#9650;</button>' +
+        '<div class="hora-lista" data-lista="' + tipo + '">' + items + '</div>' +
+        '<button type="button" class="flecha" data-mover="' + tipo + '" data-paso="1">&#9660;</button></div>';
+    }
+    panel.innerHTML = columna('h', 24) + columna('m', 60);
+    contenedor.appendChild(panel);
+
+    function partes() {
+      var m = input.value.match(/^(\d{1,2}):(\d{2})$/);
+      return m ? { h: dosDigitos(+m[1]), m: m[2] } : { h: null, m: null };
+    }
+    function marcar(centrar) {
+      var p = partes();
+      ['h', 'm'].forEach(function(t) {
+        var lista = panel.querySelector('[data-lista="' + t + '"]');
+        lista.querySelectorAll('div').forEach(function(d) { d.classList.toggle('sel', d.dataset[t] === p[t]); });
+        var sel = lista.querySelector('.sel');
+        if (centrar && sel) lista.scrollTop = sel.offsetTop - lista.offsetTop - 60;
+      });
+    }
+    function abrir() { cerrarSelectores(panel); panel.classList.add('abierto'); marcar(true); }
+
+    input.addEventListener('focus', abrir);
+    input.addEventListener('click', abrir);
+    input.addEventListener('input', function() { marcar(true); });
+    panel.addEventListener('mousedown', function(e) {
+      e.preventDefault();
+      e.stopPropagation(); // repintar quita el botón pulsado del DOM: el aviso a document lo tomaría como clic afuera
+      var flecha = e.target.closest('[data-mover]');
+      if (flecha) {
+        panel.querySelector('[data-lista="' + flecha.dataset.mover + '"]').scrollTop += 30 * Number(flecha.dataset.paso);
+        return;
+      }
+      var item = e.target.closest('[data-h],[data-m]');
+      if (!item) return;
+      var p = partes();
+      if (item.dataset.h) p.h = item.dataset.h; else p.m = item.dataset.m;
+      input.value = (p.h || '00') + ':' + (p.m || '00');
+      marcar(false);
+      avisarCambio(input);
+      if (item.dataset.m) panel.classList.remove('abierto'); // al elegir los minutos se cierra
+    });
+  }
+
+  (function iniciarSelectores() {
+    document.querySelectorAll('.selector[data-tipo="fecha"]').forEach(crearCalendario);
+    document.querySelectorAll('.selector[data-tipo="hora"]').forEach(crearSelectorHora);
+    document.addEventListener('mousedown', function(e) { if (!e.target.closest('.selector')) cerrarSelectores(); });
+    document.addEventListener('keydown', function(e) { if (e.key === 'Escape' || e.key === 'Tab') cerrarSelectores(); });
+  })();
+
   (function engancharVistaPrevia() {
     var form = document.querySelector('.acta-form');
     ['input', 'change'].forEach(function(ev) { form.addEventListener(ev, programarVistaPrevia); });
@@ -1312,7 +1482,7 @@
     cargarHistorialTemas();
     document.getElementById('modalidad').value = 'Presencial';
     document.getElementById('lugar').value = '';
-    document.getElementById('fecha').value = '';
+    asignarFecha('');
     document.getElementById('horaInicio').value = '';
     document.getElementById('horaFin').value = '';
     document.getElementById('agenda-container').innerHTML = '';
