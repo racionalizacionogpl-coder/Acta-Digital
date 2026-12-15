@@ -953,6 +953,60 @@ function obtenerHistorialAsistentes() {
   }
 }
 
+// -------------------- API: SUGERENCIAS OCULTAS --------------------
+/**
+ * Las listas de sugerencias del formulario salen del historial de actas, que
+ * no se debe borrar. Ocultar una sugerencia solo la anota en la hoja
+ * SugerenciasOcultas; para que vuelva a aparecer basta con borrar su fila.
+ */
+var LISTAS_SUGERENCIAS = ['lista-temas', 'lista-lugares', 'lista-agenda', 'lista-acuerdos', 'lista-compromisos',
+  'lista-responsables', 'lista-nombres', 'lista-apellidos', 'lista-cargos', 'lista-unidades'];
+
+function hojaSugerenciasOcultas() {
+  var ss = getSpreadsheet();
+  var sheet = ss.getSheetByName('SugerenciasOcultas');
+  if (!sheet) {
+    sheet = ss.insertSheet('SugerenciasOcultas');
+    sheet.appendRow(['Lista', 'Valor', 'OcultadoPor', 'Fecha']);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, 4).setFontWeight('bold').setBackground('#d9e2f3');
+  }
+  return sheet;
+}
+
+function obtenerSugerenciasOcultas(token) {
+  try {
+    verificarToken(token);
+    var sheet = getSpreadsheet().getSheetByName('SugerenciasOcultas');
+    if (!sheet || sheet.getLastRow() < 2) return { success: true, ocultas: [] };
+    var ocultas = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues()
+      .filter(function(r) { return r[0] && r[1] !== ''; })
+      .map(function(r) { return { lista: String(r[0]), valor: String(r[1]) }; });
+    return { success: true, ocultas: ocultas };
+  } catch (e) {
+    return { success: false, error: e.toString(), ocultas: [] };
+  }
+}
+
+function ocultarSugerencia(lista, valor, token) {
+  var lock = LockService.getScriptLock();
+  try {
+    var email = verificarToken(token);
+    if (LISTAS_SUGERENCIAS.indexOf(lista) === -1) return { success: false, error: 'Lista no válida.' };
+    valor = String(valor || '').trim();
+    if (!valor) return { success: false, error: 'Valor vacío.' };
+    lock.waitLock(15000);
+    var sheet = hojaSugerenciasOcultas();
+    // El apóstrofo evita que Sheets convierta horas o números del valor
+    sheet.appendRow([lista, "'" + valor, email, new Date()]);
+    lock.releaseLock();
+    return { success: true };
+  } catch (e) {
+    if (lock.hasLock()) lock.releaseLock();
+    return { success: false, error: e.toString() };
+  }
+}
+
 // -------------------- API: OFICINAS RESPONSABLES --------------------
 /**
  * Lista sin repetidos las oficinas responsables registradas en la hoja

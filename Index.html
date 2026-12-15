@@ -198,6 +198,18 @@
     .hora-lista div { padding: 5px 0; text-align: center; cursor: pointer; border-radius: 4px; color: #2d3748; }
     .hora-lista div:hover { background: #eef4fd; }
     .hora-lista div.sel { background: #e2e8f0; font-weight: 700; }
+
+    /* Desplegable de sugerencias con opción de ocultar (×) */
+    input.con-sugerencias { padding-right: 28px; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23718096'/%3E%3C/svg%3E") no-repeat right 10px center; }
+    .sug-panel { position: absolute; z-index: 60; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; box-shadow: 0 8px 24px rgba(16,35,63,0.15); max-height: 320px; overflow-y: auto; display: none; padding: 4px; }
+    .sug-panel.abierto { display: block; }
+    .sug-item { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 6px; cursor: pointer; font-size: 0.9em; color: #2d3748; }
+    .sug-item:hover, .sug-item.activo { background: #eef4fd; }
+    .sug-item .txt { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sug-item .det { display: block; font-size: 0.8em; color: #718096; }
+    .sug-item .quitar { flex-shrink: 0; width: 22px; height: 22px; border-radius: 50%; background: none; color: #a0aec0; padding: 0; font-size: 1.1em; line-height: 22px; }
+    .sug-item .quitar:hover { background: #fed7d7; color: #c53030; }
+    .sug-vacio { padding: 8px; color: #a0aec0; font-size: 0.85em; }
   </style>
   <style>
     .buscador-personal { background: #eef4fd; border: 1px solid #bfd6fb; border-radius: 8px; padding: 12px 14px; }
@@ -650,6 +662,7 @@
       document.getElementById('view-app').style.display = 'block';
       setTimeout(initSignaturePad, 100);
       llenarBuscadorPersonal();
+      cargarSugerenciasOcultas();
       cargarHistorialTemas();
       cargarDirectorio();
       cargarDatosVistaPrevia();
@@ -1329,6 +1342,154 @@
 
   window.addEventListener('resize', function() { ajustarVistaPrevia(); });
 
+
+
+  // ================= DESPLEGABLE DE SUGERENCIAS =================
+  // Reemplaza el desplegable nativo de los <datalist>: las listas se siguen
+  // llenando igual, pero se muestran aquí, sin repetidos y con una × para
+  // ocultar una sugerencia (queda anotada en la hoja SugerenciasOcultas).
+  var sugerenciasOcultas = {};
+  var LISTAS_SIN_QUITAR = ['lista-personal']; // el directorio de facultades se mantiene completo
+
+  function cargarSugerenciasOcultas() {
+    google.script.run.withSuccessHandler(function(res) {
+      if (!res || !res.success) return;
+      sugerenciasOcultas = {};
+      res.ocultas.forEach(function(o) { marcarOculta(o.lista, o.valor); });
+    }).obtenerSugerenciasOcultas(currentToken);
+  }
+
+  function marcarOculta(lista, valor) {
+    (sugerenciasOcultas[lista] = sugerenciasOcultas[lista] || {})[normalizar(valor)] = true;
+  }
+
+  var sug = { panel: null, input: null, items: [], activo: -1 };
+
+  function opcionesDe(lista) {
+    var dl = document.getElementById(lista);
+    if (!dl) return [];
+    var ocultas = sugerenciasOcultas[lista] || {}, vistos = {}, res = [];
+    Array.prototype.forEach.call(dl.options, function(o) {
+      var clave = normalizar(o.value);
+      if (!clave || vistos[clave] || ocultas[clave]) return;
+      vistos[clave] = true;
+      res.push({ valor: o.value, detalle: o.label && o.label !== o.value ? o.label : '' });
+    });
+    return res;
+  }
+
+  function prepararInput(input) {
+    if (!input.getAttribute('list')) return;
+    input.dataset.lista = input.getAttribute('list');
+    input.removeAttribute('list'); // sin esto el navegador abre también su desplegable nativo
+    input.setAttribute('autocomplete', 'off');
+    input.classList.add('con-sugerencias');
+  }
+
+  function escaparHtml(t) {
+    return String(t).replace(/[&<>"]/g, function(c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
+  }
+
+  function pintarSugerencias() {
+    var input = sug.input, lista = input.dataset.lista;
+    var filtro = normalizar(input.value);
+    var todas = opcionesDe(lista);
+    // Si el texto ya es una opción exacta se muestra la lista completa, para poder cambiarla
+    var exacta = todas.some(function(o) { return normalizar(o.valor) === filtro; });
+    sug.items = (!filtro || exacta) ? todas : todas.filter(function(o) { return normalizar(o.valor + ' ' + o.detalle).indexOf(filtro) !== -1; });
+    var quitar = LISTAS_SIN_QUITAR.indexOf(lista) === -1;
+    sug.panel.innerHTML = sug.items.length ? sug.items.slice(0, 300).map(function(o, i) {
+      return '<div class="sug-item' + (i === sug.activo ? ' activo' : '') + '" data-i="' + i + '" title="' + escaparHtml(o.valor) + '">' +
+        '<span class="txt">' + escaparHtml(o.valor) + (o.detalle ? '<span class="det">' + escaparHtml(o.detalle) + '</span>' : '') + '</span>' +
+        (quitar ? '<button type="button" class="quitar" data-quitar="' + i + '" title="Quitar de las sugerencias">&times;</button>' : '') +
+        '</div>';
+    }).join('') : '<div class="sug-vacio">Sin sugerencias</div>';
+  }
+
+  function abrirSugerencias(input) {
+    if (!sug.panel) {
+      sug.panel = document.createElement('div');
+      sug.panel.className = 'sug-panel';
+      document.body.appendChild(sug.panel);
+      sug.panel.addEventListener('mousedown', function(e) {
+        e.preventDefault(); // que el input no pierda el foco
+        e.stopPropagation();
+        var q = e.target.closest('[data-quitar]');
+        if (q) { quitarSugerencia(sug.items[Number(q.dataset.quitar)]); return; }
+        var it = e.target.closest('[data-i]');
+        if (it) elegirSugerencia(sug.items[Number(it.dataset.i)]);
+      });
+    }
+    sug.input = input; sug.activo = -1;
+    var r = input.getBoundingClientRect();
+    sug.panel.style.left = (r.left + window.scrollX) + 'px';
+    sug.panel.style.top = (r.bottom + window.scrollY + 4) + 'px';
+    sug.panel.style.width = Math.max(r.width, 260) + 'px';
+    pintarSugerencias();
+    sug.panel.classList.add('abierto');
+  }
+
+  function cerrarSugerencias() { if (sug.panel) sug.panel.classList.remove('abierto'); sug.input = null; }
+
+  function elegirSugerencia(o) {
+    if (!o || !sug.input) return;
+    var input = sug.input;
+    input.value = o.valor;
+    cerrarSugerencias();
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function quitarSugerencia(o) {
+    if (!o || !sug.input) return;
+    var lista = sug.input.dataset.lista;
+    if (!confirm('¿Quitar "' + o.valor + '" de las sugerencias?\nNo se borra de las actas ya registradas.')) return;
+    marcarOculta(lista, o.valor);
+    pintarSugerencias();
+    google.script.run.withFailureHandler(function(err) { alert('No se pudo guardar el cambio: ' + err.message); })
+      .ocultarSugerencia(lista, o.valor, currentToken);
+  }
+
+  (function iniciarSugerencias() {
+    // mousedown en fase de captura: se prepara el input antes de que el navegador muestre su desplegable
+    ['mousedown', 'focusin'].forEach(function(ev) {
+      document.addEventListener(ev, function(e) {
+        var t = e.target;
+        if (t.tagName === 'INPUT' && t.getAttribute('list')) prepararInput(t);
+        if (ev === 'focusin' && t.dataset && t.dataset.lista) abrirSugerencias(t);
+        if (ev === 'mousedown' && sug.panel && !e.target.closest('.sug-panel') && t !== sug.input) cerrarSugerencias();
+      }, true);
+    });
+    document.addEventListener('click', function(e) {
+      var t = e.target;
+      if (t.dataset && t.dataset.lista && t === document.activeElement && !(sug.panel && sug.panel.classList.contains('abierto'))) abrirSugerencias(t);
+    });
+    document.addEventListener('input', function(e) {
+      if (e.isTrusted && e.target.dataset && e.target.dataset.lista) {
+        if (sug.input !== e.target) abrirSugerencias(e.target);
+        else { sug.activo = -1; pintarSugerencias(); }
+      }
+    });
+    document.addEventListener('focusout', function(e) { if (e.target === sug.input) cerrarSugerencias(); });
+    document.addEventListener('keydown', function(e) {
+      if (!sug.input || e.target !== sug.input) return;
+      var n = Math.min(sug.items.length, 300);
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!n) return;
+        sug.activo = (sug.activo + (e.key === 'ArrowDown' ? 1 : -1) + n) % n;
+        pintarSugerencias();
+        var act = sug.panel.querySelector('.activo');
+        if (act) act.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter' && sug.activo >= 0) {
+        e.preventDefault();
+        elegirSugerencia(sug.items[sug.activo]);
+      } else if (e.key === 'Escape' || e.key === 'Tab') {
+        cerrarSugerencias();
+      }
+    });
+    window.addEventListener('resize', cerrarSugerencias);
+  })();
 
   // ================= SELECTORES DE FECHA Y HORA =================
   // #fecha (oculto) guarda AAAA-MM-DD, el formato que usan el acta y la hoja;
