@@ -91,7 +91,7 @@ function calcularFechaLimite(fechaBase, plazo, unidad) {
       var day = fecha.getDay();
       
       // Formateamos la fecha a YYYY-MM-DD para buscarla en el arreglo
-      var dateString = Utilities.formatDate(fecha, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+      var dateString = fecha.getFullYear() + '-' + ('0' + (fecha.getMonth() + 1)).slice(-2) + '-' + ('0' + fecha.getDate()).slice(-2);
       var esFeriado = FERIADOS_PERU.indexOf(dateString) !== -1;
       
       // Si no es domingo (0), ni sábado (6), ni feriado, es un día hábil válido
@@ -116,8 +116,8 @@ function inicializarSistema() {
   var ss = getSpreadsheet();
   var hojasRequeridas = [
     { nombre: 'Usuarios', headers: ['Email','PasswordHash','Nombre','Rol','UnidadOficina','FechaRegistro'] },
-    { nombre: 'Actas',    headers: ['ID_Acta','Tema','Modalidad','Lugar','Fecha','HoraInicio','HoraFin','URL_PDF','RegistradoPor','Timestamp','CantidadAsistentes','CantidadFotos'] },
-    { nombre: 'Asistentes', headers: ['ID_Acta','Nombres','Apellidos','Cargo','Unidad','TieneFirma','Timestamp'] },
+    { nombre: 'Actas',    headers: ['ID_Acta','Tema','Modalidad','Lugar','Fecha','HoraInicio','HoraFin','URL_PDF','RegistradoPor','Timestamp','CantidadAsistentes','CantidadFotos','Agenda'] },
+    { nombre: 'Asistentes', headers: ['ID_Acta','Nombres','Apellidos','Cargo','Unidad','TieneFirma','Timestamp','Celular','Correo'] },
     { nombre: 'Acuerdos', headers: ['ID_Acuerdo','ID_Acta','Acuerdo','Responsable','Plazo','UnidadPlazo','FechaLimite','Estado','FechaCumplimiento','DiasRestantes','Indicador','Timestamp'] }
   ];
   
@@ -155,7 +155,14 @@ function crearUsuarioAdmin() {
 
 // -------------------- WEB APP --------------------
 function doGet() {
-  return HtmlService.createHtmlOutputFromFile('Index')
+  var plantilla = HtmlService.createTemplateFromFile('Index');
+  // Código compartido con el navegador para la vista previa del acta
+  plantilla.codigoCompartido =
+    'var FERIADOS_PERU = ' + JSON.stringify(FERIADOS_PERU) + ';\n' +
+    calcularFechaLimite.toString() + '\n' +
+    formatearFechaActa.toString() + '\n' +
+    construirHtmlActa.toString();
+  return plantilla.evaluate()
     .setTitle('Sistema de Actas de Reunión - OGPL UNMSM')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
@@ -217,6 +224,315 @@ function crearUsuario(datos, token) {
 }
 
 // -------------------- API: GENERAR ACTA Y PDF --------------------
+/**
+ * Arma el HTML del acta. Es una función pura (no usa servicios de Apps Script)
+ * porque se reutiliza tal cual en el navegador para la vista previa en vivo:
+ * doGet() la inyecta en Index.html con toString(), así PDF y vista previa
+ * nunca se desincronizan.
+ *
+ * ctx: { numeroActa, anio, fechaEmision, qrUrl, logo, fechaFirma, horaFirma, fechasLimite[] }
+ */
+/**
+ * El <input type="date"> del formulario entrega AAAA-MM-DD; el acta
+ * siempre se muestra en DD/MM/AAAA. Función pura: la comparte doGet()
+ * con el navegador para que la vista previa y el PDF coincidan.
+ */
+function formatearFechaActa(fecha) {
+  var m = String(fecha || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? m[3] + '/' + m[2] + '/' + m[1] : String(fecha || '');
+}
+
+function construirHtmlActa(datos, ctx) {
+  var htmlStr = '<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">' +
+    '<style>' +
+    // El documento se pagina a mano: cada hoja es un <div class="pagina">
+    // de alto fijo (position:relative) y el pie se ancla a su base con
+    // position:absolute (nunca position:fixed ni margin boxes de @page:
+    // ambas técnicas se probaron y el conversor real de Apps Script las
+    // renderiza distinto a Chrome — deforman el QR, cortan texto o tapan
+    // la última fila). position:absolute dentro de un bloque de tamaño
+    // conocido es CSS mucho más antiguo y compatible.
+    '@page { size: A4; margin: 12mm 16mm 12mm 16mm; }' +
+    '* { box-sizing: border-box; }' +
+    'html, body {' +
+    '  margin: 0; padding: 0 0 6mm 0;' +
+    // De "Tema" hacia abajo el acta va en Arial; los encabezados (membrete,
+    // título y las franjas de sección) recuperan la serif institucional
+    // con la regla .encabezado de más abajo.
+    '  font-family: Arial, Helvetica, sans-serif;' +
+    '  color: #2e2e2e;' +
+    '  background: #ffffff;' +
+    '  -webkit-print-color-adjust: exact !important;' +
+    '  print-color-adjust: exact !important;' +
+    '}' +
+    ':root {' +
+    '  --principal: #1f3a5f;' +
+    '  --principal-oscuro: #132840;' +
+    '  --acento: #8a7530;' +
+    '  --gris-texto: #2e2e2e;' +
+    '  --gris-suave: #6b6b6b;' +
+    '  --linea: #dcdcdc;' +
+    '  --fondo-suave: #f7f8fa;' +
+    '}' +
+    '.watermark { position: fixed; top: 44%; left: 50%; width: 120mm; transform: translate(-50%, -50%); opacity: 0.05; z-index: 0; pointer-events: none; }' +
+    '.content { position: relative; z-index: 1; }' +
+    // Una .pagina por hoja física: alto fijo para que el pie, anclado con
+    // position:absolute a su base, quede pegado al borde inferior real y
+    // no floteando donde termina el contenido.
+    '.pagina { position: relative; min-height: 260mm; padding-bottom: 22mm; }' +
+    '.header, .title-band, .acta-code, .section-title { font-family: Georgia, "Times New Roman", serif; }' +
+    '.header { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 8mm; padding-bottom: 5mm; border-bottom: 0.7pt solid var(--linea); text-align: center; }' +
+    '.header img.escudo { width: 19mm; height: auto; flex-shrink: 0; order: 1; }' +
+    '.header-text { text-align: center; order: 2; flex: 1; }' +
+    '.header-text .linea1 { font-size: 12.5pt; font-weight: bold; letter-spacing: 0.6pt; color: var(--principal-oscuro); text-transform: uppercase; line-height: 1.25; }' +
+    '.header-text .linea2 { font-size: 8.5pt; font-style: italic; color: var(--gris-suave); margin-top: 1.2mm; }' +
+    '.header-text .linea3 { font-size: 8.5pt; font-weight: bold; letter-spacing: 0.5pt; color: var(--principal-oscuro); text-transform: uppercase; margin-top: 1.8mm; padding-top: 1.8mm; border-top: 0.5pt solid var(--linea); display: inline-block; }' +
+    '.acta-code { text-align: center; font-size: 8pt; color: var(--gris-suave); line-height: 1.5; margin: 3mm 0 6mm 0; }' +
+    '.acta-code .num { font-size: 9.3pt; font-weight: bold; color: var(--principal); display: block; margin-bottom: 0.8mm; }' +
+    '.title-band { text-align: center; margin: 6mm 0 4mm 0; }' +
+    '.title-band h1 { display: inline-block; margin: 0; font-size: 19pt; letter-spacing: 2.5pt; color: var(--principal-oscuro); font-weight: bold; text-transform: uppercase; padding-bottom: 2mm; border-bottom: 1pt solid var(--acento); }' +
+    '.info-table { width: 100%; border-collapse: collapse; margin-bottom: 6mm; font-size: 9.8pt; }' +
+    '.info-table tr { border-bottom: 0.6pt solid var(--linea); }' +
+    '.info-table tr:last-child { border-bottom: none; }' +
+    '.info-table td { padding: 3mm; vertical-align: top; }' +
+    '.info-table td.label { width: 36mm; font-weight: bold; color: var(--principal); text-transform: uppercase; font-size: 8.3pt; letter-spacing: 0.3pt; }' +
+    '.info-table td.value { color: var(--gris-texto); }' +
+    '.section-title { font-size: 9.5pt; font-weight: bold; color: #ffffff; background: var(--principal); text-transform: uppercase; letter-spacing: 0.6pt; padding: 2.3mm 4mm; margin: 0 0 4mm 0; border-radius: 1.2pt; page-break-after: avoid; break-after: avoid-page; }' +
+    '.footer { position: absolute; left: 0; right: 0; bottom: 0; padding-top: 3mm; border-top: 0.7pt solid var(--linea); display: flex; align-items: center; gap: 5mm; font-size: 7.3pt; color: var(--gris-suave); line-height: 1.5; background: #ffffff; }' +
+    '.footer img.qr { width: 16mm; height: 16mm; flex-shrink: 0; }' +
+    '.footer .txt { flex: 1; }' +
+    '.asistentes { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; margin-bottom: 5mm; font-size: 8.6pt; }' +
+    '.asistentes th { background: var(--fondo-suave); border: 0.6pt solid var(--linea); padding: 1.8mm 2.5mm; text-align: left; color: var(--principal-oscuro); font-size: 7.8pt; text-transform: uppercase; letter-spacing: 0.3pt; }' +
+    '.asistentes td { border: 0.6pt solid var(--linea); padding: 1.6mm 2.5mm; vertical-align: middle; }' +
+    '.asistentes tr { page-break-inside: avoid; break-inside: avoid-page; }' +
+    '.asistentes td.n { text-align: center; width: 8mm; color: var(--gris-suave); }' +
+    '.asistentes td.cu { text-align: center; font-size: 8pt; line-height: 1.3; }' +
+    '.asistentes td.firma { text-align: left; width: 60mm; padding: 1.2mm 2.5mm; overflow: hidden; }' +
+    // Sello de firma digital: imagen y texto van inline-block con
+    // vertical-align:middle (sin tabla anidada ni flexbox), la técnica más
+    // compatible con el conversor de Apps Script a PDF.
+    '.asistentes td.firma .sello { display: block; }' +
+    '.asistentes td.firma .sello img { width: 9mm; height: auto; display: inline-block; vertical-align: middle; margin-right: 2mm; }' +
+    '.asistentes td.firma .sello .sello-txt { display: inline-block; vertical-align: middle; width: 42mm; font-size: 6.6pt; line-height: 1.25; color: #333333; text-align: left; }' +
+    '.asistentes td.firma .sello .sello-txt b { font-size: 7.2pt; color: #1a1a1a; }' +
+    '.asistentes td.firma img.firma-img { max-height: 30px; max-width: 100%; display: block; margin: auto; }' +
+    '.agenda-list { margin: 0 0 7mm 0; padding: 0; list-style: none; }' +
+    '.agenda-list li { display: flex; align-items: center; gap: 3mm; padding: 2.8mm 0; border-bottom: 0.5pt dashed var(--linea); font-size: 10pt; }' +
+    '.agenda-list li:last-child { border-bottom: none; }' +
+    '.agenda-list .idx { flex-shrink: 0; width: 6.5mm; height: 6.5mm; border-radius: 50%; background: var(--principal); color: #fff; font-size: 8.5pt; font-weight: bold; display: flex; align-items: center; justify-content: center; }' +
+    '.registro-table { width: 100%; border-collapse: separate; border-spacing: 0; margin-bottom: 7mm; font-size: 9.3pt; }' +
+    '.registro-table th { background: var(--fondo-suave); border: 0.6pt solid var(--linea); padding: 2.6mm 3mm; text-align: left; color: var(--principal-oscuro); font-size: 8.3pt; text-transform: uppercase; letter-spacing: 0.3pt; }' +
+    '.registro-table td { border: 0.6pt solid var(--linea); padding: 3mm; vertical-align: top; }' +
+    '.registro-table tr { page-break-inside: avoid; break-inside: avoid-page; }' +
+    '.registro-table td.n { text-align: center; width: 8mm; color: var(--gris-suave); }' +
+    '.anexo-titulo { text-align: center; font-size: 12pt; font-weight: bold; color: var(--principal-oscuro); text-transform: uppercase; letter-spacing: 0.5pt; border-bottom: 0.7pt solid var(--linea); padding-bottom: 3mm; margin: 0 0 6mm 0; }' +
+    '.foto-container { width: 48%; display: inline-block; margin: 1%; text-align: center; border: 0.6pt solid var(--linea); padding: 5px; box-sizing: border-box; vertical-align: top; }' +
+    '.page-break { page-break-before: always; }' +
+    '</style></head><body>' +
+
+    '<img class="watermark" src="' + ctx.logo + '" alt="">' +
+    '<div class="content">' +
+    '<div class="pagina">' +
+
+    // MEMBRETE (escudo + texto institucional)
+    '<div class="header">' +
+    '<img class="escudo" src="' + ctx.logo + '" alt="Escudo UNMSM">' +
+    '<div class="header-text">' +
+    '<div class="linea1">Universidad Nacional Mayor de San Marcos</div>' +
+    '<div class="linea2">Universidad del Perú. Decana de América</div>' +
+    '<div class="linea3">Oficina General de Planificación</div>' +
+    '</div>' +
+    '</div>' +
+
+    // TÍTULO + REFERENCIA DEL ACTA
+    '<div class="title-band"><h1>Acta de Reunión</h1></div>' +
+    '<div class="acta-code">' +
+    '<span class="num">N° ' + ctx.numeroActa + '-' + ctx.anio + '-OR-OGPL/UNMSM</span>' +
+    'Emisión: ' + ctx.fechaEmision +
+    '</div>' +
+
+    // DETALLES DE LA REUNIÓN
+    '<table class="info-table">' +
+    '<tr><td class="label">Tema</td><td class="value">' + datos.tema + '</td></tr>' +
+    '<tr><td class="label">Modalidad</td><td class="value">' + datos.modalidad + '</td></tr>' +
+    '<tr><td class="label">Fecha</td><td class="value">' + formatearFechaActa(datos.fecha) + '</td></tr>' +
+    '<tr><td class="label">Lugar de reunión</td><td class="value">' + datos.lugar + '</td></tr>' +
+    '<tr><td class="label">Horario</td><td class="value">' + datos.horaInicio + ' &ndash; ' + datos.horaFin + '</td></tr>' +
+    '</table>' +
+
+    // PARTICIPANTES
+    // La tabla se corta manualmente cada FILAS_POR_HOJA filas, con el pie
+    // real (QR + texto) repetido después de cada corte. El conversor de
+    // Apps Script a PDF no pagina de forma confiable ni position:fixed ni
+    // las margin boxes de @page (se probaron ambas y fallan de formas
+    // distintas), así que aquí se decide la paginación a mano en vez de
+    // dejársela al motor.
+    '<div class="section-title">Participantes</div>';
+
+  // La primera hoja ya trae membrete, título y datos de la reunión, así que
+  // le cabe menos filas que a las hojas siguientes (solo con el encabezado
+  // de la tabla). Los cortes de página se calculan con estos dos números.
+  var FILAS_PRIMERA_HOJA = 6;
+  var FILAS_SIGUIENTES_HOJAS = 15;
+  function construirTablaAsistentes() {
+    return '<table class="asistentes">' +
+      '<thead><tr>' +
+      '<th style="width:8mm;">N°</th>' +
+      '<th style="width:76mm;">Nombre y apellidos</th>' +
+      '<th style="width:32mm;">Cargo / Unidad</th>' +
+      '<th style="width:60mm;">Firma</th>' +
+      '</tr></thead><tbody>';
+  }
+  function construirPiePagina(ctx) {
+    return '<div class="footer">' +
+      '<img class="qr" src="' + ctx.qrUrl + '" alt="Código QR de verificación">' +
+      '<div class="txt">' +
+      'Documento certificado y generado digitalmente por el Sistema Integral de Actas (SIGA). Este documento es ' +
+      'original y tiene validez conforme a la normativa vigente.<br>' +
+      'Oficina de Racionalización / Oficina General de Planificación &ndash; UNMSM. Fecha de emisión: ' + ctx.fechaEmision + '.' +
+      '</div>' +
+      '</div>';
+  }
+
+  htmlStr += construirTablaAsistentes();
+
+  var proximoCorte = FILAS_PRIMERA_HOJA;
+  datos.asistentes.forEach(function(asis, index) {
+    if (index > 0 && index === proximoCorte) {
+      // Cierra la hoja actual (tabla + pie pegado a su base) y abre la siguiente
+      htmlStr += '</tbody></table>' + construirPiePagina(ctx) + '</div>' +
+        '<div class="page-break"></div><div class="pagina">' + construirTablaAsistentes();
+      proximoCorte += FILAS_SIGUIENTES_HOJAS;
+    }
+
+    var firmaContent = '';
+    if (asis.usarFirmaDigital) {
+      var apellidosMayus = asis.apellidos.toUpperCase();
+      var nombresCap = asis.nombres.split(' ').map(function(w){ return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(); }).join(' ');
+      var fechaStr = ctx.fechaFirma;
+      var horaStr = ctx.horaFirma;
+
+      firmaContent = '<span class="sello">' +
+                     '<img src="' + ctx.logo + '" alt="">' +
+                     '<span class="sello-txt">' +
+                     'Firmado digitalmente por<br>' +
+                     '<b>' + apellidosMayus + ' ' + nombresCap + '</b><br>' +
+                     'Motivo: Soy el Autor de la Firma<br>' +
+                     'Fecha: ' + fechaStr + ' Hora: ' + horaStr +
+                     '</span></span>';
+    } else if (asis.firma) {
+      firmaContent = '<img class="firma-img" src="' + asis.firma + '" alt="Firma"/>';
+    }
+
+    htmlStr += '<tr>' +
+      '<td class="n">' + (index + 1) + '</td>' +
+      '<td>' + asis.nombres + ' ' + asis.apellidos + '</td>' +
+      '<td class="cu">' + asis.cargo + '<br>' + asis.unidad + '</td>' +
+      '<td class="firma">' + firmaContent + '</td></tr>';
+  });
+  htmlStr += '</tbody></table>';
+
+  // Agenda, acuerdos y compromisos siguen en la misma hoja si caben; si no, pasan a
+  // una hoja nueva. Las alturas (mm) son estimadas: el motor de PDF no permite medir.
+  var ALTO_FILA_ASISTENTE = 15;
+  var ALTO_HOJA_NUEVA = 225;
+  // Apps Script renderiza algo más alto que Chrome: se reserva un margen para no desbordar el pie
+  var MARGEN_SEGURIDAD = 20;
+  var capacidadHoja = datos.asistentes.length <= FILAS_PRIMERA_HOJA ? FILAS_PRIMERA_HOJA : FILAS_SIGUIENTES_HOJAS;
+  var filasEnHoja = datos.asistentes.length <= FILAS_PRIMERA_HOJA ? datos.asistentes.length :
+    (datos.asistentes.length - FILAS_PRIMERA_HOJA - 1) % FILAS_SIGUIENTES_HOJAS + 1;
+  var espacioLibre = (capacidadHoja - filasEnHoja) * ALTO_FILA_ASISTENTE - MARGEN_SEGURIDAD;
+
+  function lineas(texto, caracteresPorLinea) {
+    return Math.max(1, Math.ceil(String(texto || '').length / caracteresPorLinea));
+  }
+  function agregarBloque(html, alto) {
+    if (alto > espacioLibre) {
+      htmlStr += construirPiePagina(ctx) + '</div><div class="page-break"></div><div class="pagina">';
+      espacioLibre = ALTO_HOJA_NUEVA;
+    }
+    htmlStr += html;
+    espacioLibre -= alto;
+  }
+
+  // AGENDA
+  var itemsAgenda = datos.agenda.length > 0 ? datos.agenda : ['&mdash;'];
+  agregarBloque('<div class="section-title">Agenda tratada</div>' +
+    '<ul class="agenda-list">' +
+    itemsAgenda.map(function(item, idx) { return '<li><span class="idx">' + (idx + 1) + '</span><span>' + item + '</span></li>'; }).join('') +
+    '</ul>',
+    14 + itemsAgenda.reduce(function(t, item) { return t + 6 + 5 * lineas(item, 90); }, 0));
+
+  // ACUERDOS (SIN PLAZO)
+  if (datos.acuerdos.length > 0) {
+    var htmlAcuerdos = '<div class="section-title">Acuerdos</div>' +
+      '<table class="registro-table">' +
+      '<thead><tr>' +
+      '<th style="width:8mm;">N°</th>' +
+      '<th>Acuerdo</th>' +
+      '<th style="width:40mm;">Responsable</th>' +
+      '</tr></thead>';
+    var altoAcuerdos = 30;
+    datos.acuerdos.forEach(function(ac, idx) {
+      htmlAcuerdos += '<tbody><tr>' +
+        '<td class="n">' + (idx + 1) + '</td>' +
+        '<td>' + ac.texto + '</td>' +
+        '<td>' + ac.responsable + '</td>' +
+        '</tr></tbody>';
+      altoAcuerdos += 7 + 4.5 * Math.max(lineas(ac.texto, 75), lineas(ac.responsable, 20));
+    });
+    agregarBloque(htmlAcuerdos + '</table>', altoAcuerdos);
+  }
+
+  // COMPROMISOS (CON PLAZO)
+  if (datos.compromisos.length > 0) {
+    var htmlCompromisos = '<div class="section-title">Compromisos</div>' +
+      '<table class="registro-table">' +
+      '<thead><tr>' +
+      '<th style="width:8mm;">N°</th>' +
+      '<th>Compromiso</th>' +
+      '<th style="width:32mm;">Responsable</th>' +
+      '<th style="width:22mm;">Plazo</th>' +
+      '<th style="width:30mm;">Fecha límite</th>' +
+      '</tr></thead>';
+    var altoCompromisos = 30;
+    datos.compromisos.forEach(function(co, idx) {
+      var fStr = ctx.fechasLimite[idx] || '&mdash;';
+      htmlCompromisos += '<tbody><tr>' +
+        '<td class="n">' + (idx + 1) + '</td>' +
+        '<td>' + co.texto + '</td>' +
+        '<td>' + co.responsable + '</td>' +
+        '<td>' + co.plazo + ' ' + co.unidad + '</td>' +
+        '<td>' + fStr + '</td>' +
+        '</tr></tbody>';
+      altoCompromisos += 7 + 4.5 * Math.max(lineas(co.texto, 48), lineas(co.responsable, 15), 2);
+    });
+    agregarBloque(htmlCompromisos + '</table>', altoCompromisos);
+  }
+
+  // EVIDENCIAS FOTOGRÁFICAS (en su propia hoja, con su propio pie)
+  if (datos.fotos && datos.fotos.length > 0) {
+    htmlStr += construirPiePagina(ctx) + '</div>' +
+      '<div class="page-break"></div><div class="pagina">' +
+      '<div class="anexo-titulo">Anexo fotográfico de la reunión</div>' +
+      '<div style="width: 100%;">';
+    datos.fotos.forEach(function(foto, idx) {
+      htmlStr += '<div class="foto-container">' +
+        '<img src="' + foto + '" style="max-width: 100%; max-height: 250px; display: block; margin-bottom: 5px; margin-left: auto; margin-right: auto;"/>' +
+        '<span style="font-size: 8px; color: #666;">Evidencia N° ' + (idx + 1) + '</span>' +
+        '</div>';
+    });
+    htmlStr += '</div>';
+  }
+
+  // Cierra la última hoja (pie pegado a su base + fin del contenedor .pagina)
+  htmlStr += construirPiePagina(ctx) + '</div>';
+
+  htmlStr += '</div></body></html>';
+
+  return htmlStr;
+}
+
 function generarActaPDF(datos, token) {
   var lock = LockService.getScriptLock();
   
@@ -238,165 +554,23 @@ function generarActaPDF(datos, token) {
     
     // Generación del Código QR dinámico (Se ubicará en el pie de página)
     var fechaEmision = Utilities.formatDate(now, Session.getScriptTimeZone(), 'dd/MM/yyyy');
-    var qrText = encodeURIComponent("Documento Original SIGEA. " + idActa + " Fecha: " + fechaEmision);
+    var qrText = encodeURIComponent("Documento Original SIGA. " + idActa + " Fecha: " + fechaEmision);
     var qrUrl = "https://quickchart.io/qr?size=120&text=" + qrText;
     
-    var htmlStr = '<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">' +
-      '<style>' +
-      '@page { margin: 40px; }' +
-      'body { font-family: Arial, sans-serif; color: #000; font-size: 11px; }' +
-      '* { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; color-adjust: exact !important; }' +
-      '.header-table { width: 100%; border-collapse: collapse; margin-bottom: 25px; border: none; }' +
-      '.header-table td { border: none; text-align: center; vertical-align: middle; }' +
-      '.box-left { border: 1.5pt solid #000 !important; width: 25%; font-weight: bold; font-size: 12px; padding: 8px; }' +
-      '.box-center { width: 75%; line-height: 1.3; }' +
-      '.info-table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }' +
-      '.info-table td { border: 1pt solid #000; padding: 6px; }' +
-      '.info-label { background-color: #d9e2f3 !important; font-weight: bold; width: 20%; }' +
-      '.data-table { width: 100%; border-collapse: collapse; margin-bottom: 25px; text-align: center; border: 1pt solid #000; }' +
-      '.data-table th, .data-table td { border: 1pt solid #000; padding: 6px; vertical-align: middle; }' +
-      '.data-table th { background-color: #d9e2f3 !important; font-weight: bold; }' +
-      '.signature-table { width: 100%; border: none !important; margin: 0; padding: 0; text-align: left; }' +
-      '.signature-table td { border: none !important; padding: 1px; line-height: 1.2; font-size: 8.5px; }' +
-      '.footer-table { width: 100%; margin-top: 30px; border-top: 1.5pt solid #000 !important; padding-top: 10px; border-collapse: collapse; }' +
-      '.footer-table td { border: none; vertical-align: middle; }' +
-      '.page-break { page-break-before: always; }' +
-      '.foto-container { width: 48%; display: inline-block; margin: 1%; text-align: center; border: 0.5pt solid #ccc; padding: 5px; box-sizing: border-box; }' +
-      '</style></head><body>' +
-      
-      // CABECERA (Recuadro izquierdo y Título centrado)
-      '<table class="header-table"><tr>' +
-      '<td class="box-left">ACTA N°<br>' + numeroActa + '-' + anio + '-OR-<br>OGPL/UNMSM</td>' +
-      '<td class="box-center">' +
-      '<span style="font-weight: bold; font-size: 14px;">UNIVERSIDAD NACIONAL MAYOR DE SAN MARCOS</span><br>' +
-      '<span style="font-size: 12px;">Universidad del Perú. Decana de América</span><br>' +
-      '<span style="font-weight: bold; font-size: 12px;">OFICINA GENERAL DE PLANIFICACIÓN</span><br><br>' +
-      '<span style="font-weight: bold; font-size: 16px; text-decoration: underline;">ACTA DE REUNIÓN</span>' +
-      '</td>' +
-      '</tr></table>' +
-      
-      // DETALLES DE REUNIÓN (Info Section)
-      '<table class="info-table">' +
-      '<tr><td class="info-label">Tema:</td><td>' + datos.tema + '</td></tr>' +
-      '<tr><td class="info-label">Modalidad:</td><td>' + datos.modalidad + '</td></tr>' +
-      '<tr><td class="info-label">Fecha:</td><td>' + datos.fecha + '</td></tr>' +
-      '<tr><td class="info-label">Lugar de reunión:</td><td>' + datos.lugar + '</td></tr>' +
-      '<tr><td class="info-label">Horario:</td><td>' + datos.horaInicio + ' - ' + datos.horaFin + '</td></tr>' +
-      '</table>' +
-      
-      // ASISTENTES (Data Table)
-      '<table class="data-table">' +
-      '<thead><tr>' +
-      '<th style="width: 5%;">N°</th>' +
-      '<th style="width: 35%;">Nombre Y Apellidos</th>' +
-      '<th style="width: 25%;">Cargo / Unidad</th>' +
-      '<th style="width: 35%;">Firma</th>' +
-      '</tr></thead><tbody>';
-    
-    datos.asistentes.forEach(function(asis, index) {
-      var firmaContent = '';
-      if (asis.usarFirmaDigital) {
-        var apellidosMayus = asis.apellidos.toUpperCase();
-        var nombresCap = asis.nombres.split(' ').map(function(w){ return w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(); }).join(' ');
-        var fechaStr = Utilities.formatDate(now, Session.getScriptTimeZone(), 'dd/MM/yy');
-        var horaStr = Utilities.formatDate(now, Session.getScriptTimeZone(), 'HH:mm:ss');
-        
-        firmaContent = '<table class="signature-table"><tr>' +
-                       '<td style="width:25%; text-align:center;">' +
-                       '<img src="' + LOGO_UNMSM + '" style="max-height:35px;"/></td>' +
-                       '<td style="width:75%; color:#222;">' +
-                       'Firmado digitalmente por <br><b>' + apellidosMayus + ' ' + nombresCap + '</b><br>' +
-                       'Motivo: Soy el Autor de la Firma<br>' +
-                       'Fecha: ' + fechaStr + ' Hora: ' + horaStr +
-                       '</td></tr></table>';
-      } else if (asis.firma) {
-        firmaContent = '<img src="' + asis.firma + '" style="max-height: 40px; max-width: 100%; display: block; margin: auto;"/>';
-      }
-
-      htmlStr += '<tr>' +
-        '<td>' + (index + 1) + '</td>' +
-        '<td style="text-align: left;">' + asis.nombres + ' ' + asis.apellidos + '</td>' +
-        '<td>' + asis.cargo + '<br><small>' + asis.unidad + '</small></td>' +
-        '<td style="padding: 2px;">' + firmaContent + '</td></tr>';
+    var htmlStr = construirHtmlActa(datos, {
+      numeroActa: numeroActa,
+      anio: anio,
+      fechaEmision: fechaEmision,
+      qrUrl: qrUrl,
+      logo: LOGO_UNMSM,
+      fechaFirma: Utilities.formatDate(now, Session.getScriptTimeZone(), 'dd/MM/yy'),
+      horaFirma: Utilities.formatDate(now, Session.getScriptTimeZone(), 'HH:mm:ss'),
+      fechasLimite: datos.compromisos.map(function(co) {
+        var f = calcularFechaLimite(now, co.plazo, co.unidad);
+        return f ? Utilities.formatDate(f, Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm') : '';
+      })
     });
-    htmlStr += '</tbody></table>';
-      
-    // AGENDA
-    htmlStr += '<div style="font-weight: bold; margin-bottom: 5px;">Agenda a tratar:</div>' +
-      '<ol style="margin-top: 0; padding-left: 20px; margin-bottom: 20px;">' +
-      (datos.agenda.length > 0 ? datos.agenda.map(function(item) { return '<li style="margin-bottom: 4px;">' + item + '</li>'; }).join('') : '<li>---</li>') +
-      '</ol>';
-      
-    // ACUERDOS (SIN PLAZO)
-    if (datos.acuerdos.length > 0) {
-      htmlStr += '<table class="data-table">' +
-        '<thead><tr>' +
-        '<th style="width: 5%;">N°</th>' +
-        '<th style="width: 65%;">Acuerdo</th>' +
-        '<th style="width: 30%;">Responsable</th>' +
-        '</tr></thead><tbody>';
-      datos.acuerdos.forEach(function(ac, idx) {
-        htmlStr += '<tr>' +
-          '<td>' + (idx + 1) + '</td>' +
-          '<td style="text-align: left;">' + ac.texto + '</td>' +
-          '<td>' + ac.responsable + '</td>' +
-          '</tr>';
-      });
-      htmlStr += '</tbody></table>';
-    }
 
-    // COMPROMISOS (CON PLAZO)
-    if (datos.compromisos.length > 0) {
-      htmlStr += '<table class="data-table">' +
-        '<thead><tr>' +
-        '<th style="width: 5%;">N°</th>' +
-        '<th style="width: 45%;">Compromiso</th>' +
-        '<th style="width: 20%;">Responsable</th>' +
-        '<th style="width: 15%;">Plazo</th>' +
-        '<th style="width: 15%;">Fecha Límite</th>' +
-        '</tr></thead><tbody>';
-      
-      datos.compromisos.forEach(function(co, idx) {
-        var fLimite = calcularFechaLimite(now, co.plazo, co.unidad);
-        var fStr = Utilities.formatDate(fLimite, Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm');
-        htmlStr += '<tr>' +
-          '<td>' + (idx + 1) + '</td>' +
-          '<td style="text-align: left;">' + co.texto + '</td>' +
-          '<td>' + co.responsable + '</td>' +
-          '<td>' + co.plazo + ' ' + co.unidad + '</td>' +
-          '<td>' + fStr + '</td>' +
-          '</tr>';
-      });
-      htmlStr += '</tbody></table>';
-    }
-    
-    // EVIDENCIAS FOTOGRÁFICAS
-    if (datos.fotos && datos.fotos.length > 0) {
-      htmlStr += '<div class="page-break"></div>' +
-        '<h3 style="text-align: center; border-bottom: 1pt solid #000; padding-bottom: 5px;">ANEXO FOTOGRÁFICO DE LA REUNIÓN</h3>' +
-        '<div style="width: 100%;">';
-      datos.fotos.forEach(function(foto, idx) {
-        htmlStr += '<div class="foto-container">' +
-          '<img src="' + foto + '" style="max-width: 100%; max-height: 250px; display: block; margin-bottom: 5px; margin-left: auto; margin-right: auto;"/>' +
-          '<span style="font-size: 8px; color: #666;">Evidencia N° ' + (idx + 1) + '</span>' +
-          '</div>';
-      });
-      htmlStr += '</div>';
-    }
-    
-    // PIE DE PÁGINA (Con QR dinámico y número de página manual)
-    htmlStr += '<table class="footer-table"><tr>' +
-      '<td style="width: 15%; text-align: left;">' +
-      '<img src="' + qrUrl + '" style="max-height: 70px;" alt="QR Code"/></td>' +
-      '<td style="width: 70%; text-align: justify; font-size: 9.5px; padding: 0 15px; color: #222;">' +
-      'Documento certificado y generado digitalmente por el Sistema Integral de Actas (SIGEA). ' +
-      'Este documento es original y tiene validez conforme a la normativa vigente. Oficina de ' +
-      'Racionalización / Oficina General de Planificación- UNMSM. Fecha de emisión: ' + fechaEmision + '.' +
-      '</td>' +
-      '<td style="width: 15%; text-align: right; vertical-align: bottom; font-size: 11px; font-weight: bold;">' +
-      'Pág. 1</td>' +
-      '</tr></table></body></html>';
-    
     var blob = HtmlService.createHtmlOutput(htmlStr).getAs(MimeType.PDF);
     blob.setName(idActaSolo + ' - ' + datos.tema + '.pdf'); 
     var archivo = carpeta.createFile(blob);
@@ -423,16 +597,24 @@ function guardarActaEnBD(idActa, datos, urlPDF, email) {
   
   // 1. Guardar en la hoja Actas
   var sheetActas = ss.getSheetByName('Actas');
+  // La columna Agenda (13) se agregó después: se crea el encabezado si falta
+  if (sheetActas.getRange(1, 13).getValue() === '') sheetActas.getRange(1, 13).setValue('Agenda');
   sheetActas.appendRow([
     idActa, datos.tema, datos.modalidad, datos.lugar, datos.fecha,
     datos.horaInicio, datos.horaFin, urlPDF, email, now,
-    datos.asistentes.length, (datos.fotos || []).length
+    datos.asistentes.length, (datos.fotos || []).length,
+    JSON.stringify(datos.agenda || [])
   ]);
   
   // 2. Guardar en la hoja Asistentes
   var sheetAsist = ss.getSheetByName('Asistentes');
+  // Las columnas Celular (8) y Correo (9) se agregaron después: se crean los encabezados si faltan
+  if (sheetAsist.getRange(1, 8).getValue() === '') sheetAsist.getRange(1, 8).setValue('Celular');
+  if (sheetAsist.getRange(1, 9).getValue() === '') sheetAsist.getRange(1, 9).setValue('Correo');
   datos.asistentes.forEach(function(a) {
-    sheetAsist.appendRow([idActa, a.nombres, a.apellidos, a.cargo, a.unidad, a.firma || a.usarFirmaDigital ? 'Sí' : 'No', now]);
+    // El apóstrofo evita que Sheets convierta el celular en número
+    sheetAsist.appendRow([idActa, a.nombres, a.apellidos, a.cargo, a.unidad, a.firma || a.usarFirmaDigital ? 'Sí' : 'No', now,
+      a.celular ? "'" + a.celular : '', a.correo || '']);
   });
   
   // 3. Guardar Acuerdos y Compromisos en la hoja Acuerdos
@@ -596,6 +778,116 @@ function obtenerAcuerdos(token, filtroOficina) {
   }
 }
 
+// -------------------- API: VISTA PREVIA DEL ACTA --------------------
+/**
+ * Datos que la vista previa no puede calcular en el navegador: el número
+ * correlativo que tendría el acta si se generara ahora y el logo (se pide una
+ * sola vez para no inflar la carga inicial de la página).
+ */
+function obtenerDatosVistaPrevia(token) {
+  try {
+    verificarToken(token);
+    var sheetActas = getSpreadsheet().getSheetByName('Actas');
+    return {
+      success: true,
+      numeroActa: sheetActas.getLastRow().toString().padStart(3, '0'),
+      logo: LOGO_UNMSM
+    };
+  } catch (e) {
+    return { success: false, error: e.toString() };
+  }
+}
+
+// -------------------- API: HISTORIAL DE TEMAS --------------------
+/**
+ * Temas de actas anteriores con los datos de la reunión más reciente de cada
+ * uno (modalidad, lugar, fecha, horario, agenda, acuerdos y compromisos), más
+ * las listas de valores ya usados para los desplegables del formulario.
+ */
+function obtenerHistorialTemas(token) {
+  try {
+    verificarToken(token);
+    var ss = getSpreadsheet();
+    var tz = ss.getSpreadsheetTimeZone();
+    var sheetActas = ss.getSheetByName('Actas');
+    var vacio = { success: true, temas: [], lugares: [], fechas: [], horas: [], agenda: [], acuerdos: [], compromisos: [], responsables: [] };
+    if (!sheetActas || sheetActas.getLastRow() < 2) return vacio;
+
+    var rango = sheetActas.getRange(2, 1, sheetActas.getLastRow() - 1, Math.max(13, sheetActas.getLastColumn()));
+    var valores = rango.getValues();
+    var visibles = rango.getDisplayValues();
+
+    var aFecha = function(v, txt) {
+      if (v instanceof Date) return Utilities.formatDate(v, tz, 'yyyy-MM-dd');
+      var m = String(txt).match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+      if (m) return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+      return String(txt).trim();
+    };
+    var aHora = function(txt) {
+      var m = String(txt).match(/(\d{1,2}):(\d{2})\s*([ap])?/i);
+      if (!m) return '';
+      var h = parseInt(m[1], 10);
+      if (m[3] && m[3].toLowerCase() === 'p' && h < 12) h += 12;
+      if (m[3] && m[3].toLowerCase() === 'a' && h === 12) h = 0;
+      return ('0' + h).slice(-2) + ':' + m[2];
+    };
+
+    // Acuerdos y compromisos agrupados por acta
+    var porActa = {};
+    var sheetAcuerdos = ss.getSheetByName('Acuerdos');
+    if (sheetAcuerdos && sheetAcuerdos.getLastRow() > 1) {
+      sheetAcuerdos.getRange(2, 1, sheetAcuerdos.getLastRow() - 1, 6).getValues().forEach(function(r) {
+        var id = String(r[0]), acta = String(r[1]);
+        if (!id || !acta) return;
+        if (!porActa[acta]) porActa[acta] = { acuerdos: [], compromisos: [] };
+        if (id.indexOf('_CO') !== -1) {
+          porActa[acta].compromisos.push({ texto: String(r[2]), responsable: String(r[3]), plazo: String(r[4]), unidad: String(r[5]) });
+        } else {
+          porActa[acta].acuerdos.push({ texto: String(r[2]), responsable: String(r[3]) });
+        }
+      });
+    }
+
+    var temas = {}, unicos = { lugares: {}, fechas: {}, horas: {}, agenda: {}, acuerdos: {}, compromisos: {}, responsables: {} };
+    var sumar = function(lista, v) { v = String(v || '').trim(); if (v) unicos[lista][v] = true; };
+
+    valores.forEach(function(r, i) {
+      var tema = String(r[1] || '').trim();
+      if (!tema) return;
+      var agenda = [];
+      try { agenda = JSON.parse(r[12] || '[]'); } catch (e) { agenda = []; }
+      var registro = porActa[String(r[0])] || { acuerdos: [], compromisos: [] };
+      var datos = {
+        tema: tema,
+        modalidad: String(r[2] || ''),
+        lugar: String(r[3] || ''),
+        fecha: aFecha(r[4], visibles[i][4]),
+        horaInicio: aHora(visibles[i][5]),
+        horaFin: aHora(visibles[i][6]),
+        agenda: agenda,
+        acuerdos: registro.acuerdos,
+        compromisos: registro.compromisos
+      };
+      temas[tema.toLowerCase()] = datos; // queda la reunión más reciente de cada tema
+      sumar('lugares', datos.lugar); sumar('fechas', datos.fecha);
+      sumar('horas', datos.horaInicio); sumar('horas', datos.horaFin);
+      agenda.forEach(function(a) { sumar('agenda', a); });
+      datos.acuerdos.forEach(function(a) { sumar('acuerdos', a.texto); sumar('responsables', a.responsable); });
+      datos.compromisos.forEach(function(c) { sumar('compromisos', c.texto); sumar('responsables', c.responsable); });
+    });
+
+    var lista = function(k) { return Object.keys(unicos[k]).sort(); };
+    return {
+      success: true,
+      temas: Object.keys(temas).map(function(k) { return temas[k]; }).sort(function(a, b) { return a.tema.localeCompare(b.tema); }),
+      lugares: lista('lugares'), fechas: lista('fechas').reverse(), horas: lista('horas'),
+      agenda: lista('agenda'), acuerdos: lista('acuerdos'), compromisos: lista('compromisos'), responsables: lista('responsables')
+    };
+  } catch (e) {
+    return { success: false, error: e.toString() };
+  }
+}
+
 // -------------------- API: HISTORIAL DE ASISTENTES --------------------
 /**
  * Devuelve el historial de asistentes registrados para alimentar los
@@ -624,6 +916,8 @@ function obtenerHistorialAsistentes() {
       var apellido = String(data[i][2] || '').trim();
       var cargo    = String(data[i][3] || '').trim();
       var unidad   = String(data[i][4] || '').trim();
+      var celular  = String(data[i][7] || '').trim();
+      var correo   = String(data[i][8] || '').trim();
 
       if (!nombre) continue;
 
@@ -631,11 +925,13 @@ function obtenerHistorialAsistentes() {
       var clave = (nombre + '|' + apellido).toLowerCase();
       if (vistos[clave] === undefined) {
         vistos[clave] = asistentes.length;
-        asistentes.push({ nombre: nombre, apellido: apellido, cargo: cargo, unidad: unidad });
+        asistentes.push({ nombre: nombre, apellido: apellido, cargo: cargo, unidad: unidad, celular: celular, correo: correo });
       } else {
         var prev = asistentes[vistos[clave]];
         if (cargo)  prev.cargo  = cargo;
         if (unidad) prev.unidad = unidad;
+        if (celular) prev.celular = celular;
+        if (correo) prev.correo = correo;
       }
 
       if (apellido) setApellidos[apellido] = true;
@@ -654,6 +950,60 @@ function obtenerHistorialAsistentes() {
     };
   } catch (e) {
     return { success: false, error: e.toString(), asistentes: [], apellidos: [], cargos: [], unidades: [] };
+  }
+}
+
+// -------------------- API: SUGERENCIAS OCULTAS --------------------
+/**
+ * Las listas de sugerencias del formulario salen del historial de actas, que
+ * no se debe borrar. Ocultar una sugerencia solo la anota en la hoja
+ * SugerenciasOcultas; para que vuelva a aparecer basta con borrar su fila.
+ */
+var LISTAS_SUGERENCIAS = ['lista-temas', 'lista-lugares', 'lista-agenda', 'lista-acuerdos', 'lista-compromisos',
+  'lista-responsables', 'lista-nombres', 'lista-apellidos', 'lista-cargos', 'lista-unidades'];
+
+function hojaSugerenciasOcultas() {
+  var ss = getSpreadsheet();
+  var sheet = ss.getSheetByName('SugerenciasOcultas');
+  if (!sheet) {
+    sheet = ss.insertSheet('SugerenciasOcultas');
+    sheet.appendRow(['Lista', 'Valor', 'OcultadoPor', 'Fecha']);
+    sheet.setFrozenRows(1);
+    sheet.getRange(1, 1, 1, 4).setFontWeight('bold').setBackground('#d9e2f3');
+  }
+  return sheet;
+}
+
+function obtenerSugerenciasOcultas(token) {
+  try {
+    verificarToken(token);
+    var sheet = getSpreadsheet().getSheetByName('SugerenciasOcultas');
+    if (!sheet || sheet.getLastRow() < 2) return { success: true, ocultas: [] };
+    var ocultas = sheet.getRange(2, 1, sheet.getLastRow() - 1, 2).getValues()
+      .filter(function(r) { return r[0] && r[1] !== ''; })
+      .map(function(r) { return { lista: String(r[0]), valor: String(r[1]) }; });
+    return { success: true, ocultas: ocultas };
+  } catch (e) {
+    return { success: false, error: e.toString(), ocultas: [] };
+  }
+}
+
+function ocultarSugerencia(lista, valor, token) {
+  var lock = LockService.getScriptLock();
+  try {
+    var email = verificarToken(token);
+    if (LISTAS_SUGERENCIAS.indexOf(lista) === -1) return { success: false, error: 'Lista no válida.' };
+    valor = String(valor || '').trim();
+    if (!valor) return { success: false, error: 'Valor vacío.' };
+    lock.waitLock(15000);
+    var sheet = hojaSugerenciasOcultas();
+    // El apóstrofo evita que Sheets convierta horas o números del valor
+    sheet.appendRow([lista, "'" + valor, email, new Date()]);
+    lock.releaseLock();
+    return { success: true };
+  } catch (e) {
+    if (lock.hasLock()) lock.releaseLock();
+    return { success: false, error: e.toString() };
   }
 }
 
